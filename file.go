@@ -449,23 +449,38 @@ func (v *Volume) fetchWithPolicy(ctx context.Context, root ref, pieces []piece, 
 	defer v.releaseRoot(root)
 	if len(pieces) == 1 || pol.MaxChunksPerSpan <= 1 {
 		for _, pc := range pieces {
-			plain, err := v.getChunk(ctx, root, pc.id)
-			if err != nil {
+			if err := v.readChunkPiece(ctx, root, pc, p[pc.to:pc.to+pc.n]); err != nil {
 				return err
 			}
-			copy(p[pc.to:pc.to+pc.n], plain[pc.at:])
 		}
 		return nil
 	}
-	ids := make([]chunkID, len(pieces))
-	for i, pc := range pieces {
-		ids[i] = pc.id
+	// Fast path: try RAM and Tier 2 NVMe sub-chunk preads first so warm hits
+	// keep 1.0x disk read amplification; coalesce only remaining cold misses.
+	var missPieces []piece
+	var missIDs []chunkID
+	for _, pc := range pieces {
+		if plain, ok := v.chunks.get(pc.id); ok {
+			v.t.sh.getTier().metrics.chunkRAMHits.Add(1)
+			copy(p[pc.to:pc.to+pc.n], plain[pc.at:pc.at+uint64(pc.n)])
+			continue
+		}
+		if dc := v.t.sh.diskCache(); dc != nil {
+			if _, ok := dc.GetRange(v.chunkNS(), pc.id[:], int64(pc.at), p[pc.to:pc.to+pc.n]); ok {
+				continue
+			}
+		}
+		missPieces = append(missPieces, pc)
+		missIDs = append(missIDs, pc.id)
 	}
-	chunks, err := v.fetchChunks(ctx, root, ids, pol)
+	if len(missPieces) == 0 {
+		return nil
+	}
+	chunks, err := v.fetchChunks(ctx, root, missIDs, pol)
 	if err != nil {
 		return err
 	}
-	for _, pc := range pieces {
+	for _, pc := range missPieces {
 		copy(p[pc.to:pc.to+pc.n], chunks[pc.id][pc.at:])
 	}
 	return nil
