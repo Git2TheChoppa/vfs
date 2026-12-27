@@ -30,6 +30,7 @@ import (
 	"hanzo.ai/vfs/pkg/backend"
 	_ "hanzo.ai/vfs/pkg/backend/file" // registers file://
 	_ "hanzo.ai/vfs/pkg/backend/s3"   // registers s3://
+	_ "hanzo.ai/vfs/pkg/backend/zap"  // registers zap://
 	"hanzo.ai/vfs/pkg/mount"
 )
 
