@@ -58,7 +58,21 @@ func TestFailureAtEveryWrite(t *testing.T) {
 	// fails none). It reports how many writes of the kind the commit made.
 	run := func(want string, nth int) (made int, mem *storetest.Mem, c vfs.Cipher, v *vfs.Volume, err error, boom error) {
 		mem = storetest.NewMem()
-		hook := &storetest.Hook{Backend: mem}
+		var armed atomic.Bool
+		var count atomic.Int64
+		boom = errors.New("injected")
+		hook := &storetest.Hook{
+			Backend: mem,
+			Before: func(op, key string) error {
+				if !armed.Load() || kind(key) != want {
+					return nil
+				}
+				if int(count.Add(1)) == nth {
+					return boom
+				}
+				return nil
+			},
+		}
 		c = vfsAge(t)
 		if err := vfs.Create(ctx, cfg(hook, c, 0)); err != nil {
 			t.Fatal(err)
@@ -70,19 +84,10 @@ func TestFailureAtEveryWrite(t *testing.T) {
 		stateOne(t, v)
 		flush(t, v)
 		stateTwo(t, v)
-		boom = errors.New("injected")
-		hook.Before = func(op, key string) error {
-			if kind(key) != want {
-				return nil
-			}
-			made++
-			if made == nth {
-				return boom
-			}
-			return nil
-		}
+		armed.Store(true)
 		err = v.Flush(ctx)
-		return made, mem, c, v, err, boom
+		armed.Store(false)
+		return int(count.Load()), mem, c, v, err, boom
 	}
 
 	total := 0
@@ -90,6 +95,7 @@ func TestFailureAtEveryWrite(t *testing.T) {
 		for nth := 1; ; nth++ {
 			made, mem, c, v, err, boom := run(want, nth)
 			if made < nth { // the commit has fewer writes of this kind: it was not failed
+				_ = v.Close()
 				if err != nil {
 					t.Fatalf("%s write %d never came, yet Flush = %v", want, nth, err)
 				}
@@ -101,6 +107,7 @@ func TestFailureAtEveryWrite(t *testing.T) {
 			}
 			total++
 			if !errors.Is(err, boom) {
+				_ = v.Close()
 				t.Fatalf("%s write %d: Flush = %v, want the injected error", want, nth, err)
 			}
 			sameSnapshot(t, fmt.Sprintf("failure at %s write %d", want, nth), snapshot(t, reopen(t, mem, c)), one)
@@ -108,6 +115,7 @@ func TestFailureAtEveryWrite(t *testing.T) {
 
 			// The Volume kept its changes: a retry commits them.
 			flush(t, v)
+			_ = v.Close()
 			sameSnapshot(t, fmt.Sprintf("retry after %s write %d", want, nth), snapshot(t, reopen(t, mem, c)), two)
 			check(t, reopen(t, mem, c))
 		}

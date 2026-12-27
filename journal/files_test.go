@@ -279,7 +279,13 @@ func TestCancelledDueLeavesNothingBehind(t *testing.T) {
 		}
 	}
 	wg.Wait()
-	time.Sleep(50 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if clk.Pending() <= 1 && runtime.NumGoroutine() <= before+50 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if p := clk.Pending(); p > 1 {
 		t.Fatalf("%d timers pending after 20000 abandoned calls", p)
 	}

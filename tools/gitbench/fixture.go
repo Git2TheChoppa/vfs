@@ -80,7 +80,12 @@ func build(src, root string, bulk int) (*fixture, error) {
 	if _, err := f.git(root, nil, "clone", "--quiet", "--bare", "--no-hardlinks", src, f.origin); err != nil {
 		return nil, err
 	}
-	for _, kv := range [][2]string{{"uploadpack.allowFilter", "true"}, {"uploadpack.allowAnySHA1InWant", "true"}} {
+	for _, kv := range [][2]string{
+		{"uploadpack.allowFilter", "true"},
+		{"uploadpack.allowAnySHA1InWant", "true"},
+		{"gc.auto", "0"},
+		{"maintenance.auto", "false"},
+	} {
 		if _, err := f.git(f.origin, nil, "config", kv[0], kv[1]); err != nil {
 			return nil, err
 		}

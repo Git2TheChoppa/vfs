@@ -35,49 +35,89 @@ func TestCheckFindsWhatIsWrong(t *testing.T) {
 	}
 	for name, break_ := range map[string]func(v *Volume, d, f, g Inode){
 		"an entry that names no inode": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			v.over.put(keyEntry(RootInode, "ghost"), encodeEntry(999, 0))
 		},
 		"an entry of the wrong type": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			v.over.put(keyEntry(RootInode, "g"), encodeEntry(g.ID, fs.ModeDir))
 		},
 		"an entry in an inode that is not a directory": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			v.over.put(keyEntry(f.ID, "x"), encodeEntry(g.ID, 0))
 		},
 		"a link count that is too high": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			g.Nlink = 5
 			v.put(g)
 		},
 		"a link count that is too low": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			g.Nlink = 0
 			v.put(g)
 		},
 		"a second name and no link count": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			v.over.put(keyEntry(RootInode, "f2"), encodeEntry(f.ID, 0))
 		},
 		"a directory with two names": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			v.over.put(keyEntry(RootInode, "d2"), encodeEntry(d.ID, fs.ModeDir))
 		},
 		"a directory with the wrong parent": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			d.Parent = d.ID + 5
 			v.put(d)
 		},
 		"an inode with no name": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			v.put(Inode{ID: 99, Mode: 0o644, Mtime: now, Atime: now, Ctime: now})
 		},
 		"data of an inode that is not there": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			v.over.put(keyInline(999), []byte("x"))
 		},
 		"a root that has a name": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			v.over.put(keyEntry(d.ID, "up"), encodeEntry(RootInode, fs.ModeDir))
 		},
-		"an inode count that is wrong": func(v *Volume, d, f, g Inode) { v.ns.files++ },
-		"a byte count that is wrong":   func(v *Volume, d, f, g Inode) { v.ns.bytes++ },
-		"a linked count that is wrong": func(v *Volume, d, f, g Inode) { v.ns.linked++ },
-		"links not announced":          func(v *Volume, d, f, g Inode) { v.ns.links = false },
+		"an inode count that is wrong": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			v.ns.files++
+			v.mu.Unlock()
+		},
+		"a byte count that is wrong": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			v.ns.bytes++
+			v.mu.Unlock()
+		},
+		"a linked count that is wrong": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			v.ns.linked++
+			v.mu.Unlock()
+		},
+		"links not announced": func(v *Volume, d, f, g Inode) {
+			v.mu.Lock()
+			v.ns.links = false
+			v.mu.Unlock()
+		},
 		"an unlinked inode that has a name's count": func(v *Volume, d, f, g Inode) {
 			fh, _ := v.Open(ctx, f.ID)
 			_ = v.Remove(ctx, d.ID, "f")
+			v.mu.Lock()
 			v.files[f.ID].attr.Nlink = 1
+			v.mu.Unlock()
 			_ = fh
 		},
 	} {
@@ -86,5 +126,6 @@ func TestCheckFindsWhatIsWrong(t *testing.T) {
 		if err := v.Check(ctx); !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s: Check says %v", name, err)
 		}
+		_ = v.Close()
 	}
 }

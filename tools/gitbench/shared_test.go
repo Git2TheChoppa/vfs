@@ -53,9 +53,17 @@ func TestReferenceCloneBorrowsTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	want, err := filepath.EvalSymlinks(filepath.Join(store, "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	alt, err := os.ReadFile(filepath.Join(borrow, ".git", "objects", "info", "alternates"))
-	if err != nil || strings.TrimSpace(string(alt)) != filepath.Join(store, "objects") {
+	if err != nil {
 		t.Fatalf("alternates = %q (%v), want the store's object directory", alt, err)
+	}
+	got, err := filepath.EvalSymlinks(strings.TrimSpace(string(alt)))
+	if err != nil || got != want {
+		t.Fatalf("alternates = %q (%v), want %q", alt, err, want)
 	}
 	if _, err := os.Stat(filepath.Join(plain, ".git", "objects", "info", "alternates")); err == nil {
 		t.Fatal("a plain clone must not borrow")
