@@ -60,6 +60,11 @@ type Config struct {
 	// backend never looks for a credential anywhere else.
 	AccessKey string
 	SecretKey string
+
+	// Retry, when non-nil, wraps the S3 backend with event-driven exponential
+	// backoff retries and optional per-attempt request deadlines for transient
+	// S3/network errors (HTTP 429/5xx, SlowDown, EOF).
+	Retry *backend.RetryConfig
 }
 
 // New opens the backend a Config names.
@@ -79,12 +84,16 @@ func New(c Config) (backend.Backend, error) {
 	if err != nil {
 		return nil, fmt.Errorf("s3 backend: %w", err)
 	}
-	return &s3Backend{
+	var be backend.Backend = &s3Backend{
 		client: cli,
 		bucket: c.Bucket,
 		prefix: prefix,
 		desc:   "s3://" + c.Bucket + "/" + prefix,
-	}, nil
+	}
+	if c.Retry != nil {
+		be = backend.WithRetry(be, *c.Retry)
+	}
+	return be, nil
 }
 
 // openS3 serves s3://bucket/prefix?endpoint=host:port[&insecure=1][&region=r]. A
@@ -130,6 +139,30 @@ func (s *s3Backend) k(key string) string {
 	return s.prefix + "/" + key
 }
 
+type transientS3Error struct{ err error }
+
+func (e transientS3Error) Error() string   { return e.err.Error() }
+func (e transientS3Error) Unwrap() error   { return e.err }
+func (e transientS3Error) Temporary() bool { return true }
+
+// classifyTransient marks S3 429/5xx and SlowDown errors as temporary so
+// backend.WithRetry can safely back off and retry them.
+func classifyTransient(err error) error {
+	if err == nil {
+		return nil
+	}
+	r := hs3.ToErrorResponse(err)
+	if r.StatusCode == http.StatusTooManyRequests ||
+		(r.StatusCode >= 500 && r.StatusCode <= 599) ||
+		r.Code == "SlowDown" ||
+		r.Code == "ServiceUnavailable" ||
+		r.Code == "InternalError" ||
+		r.Code == "RequestTimeout" {
+		return transientS3Error{err: err}
+	}
+	return err
+}
+
 // notFound maps the SDK's error taxonomy onto backend.ErrNotFound so callers
 // see one sentinel regardless of which storage answered.
 func notFound(err error, key string) error {
@@ -137,7 +170,7 @@ func notFound(err error, key string) error {
 	case "NoSuchKey", "NoSuchBucket", "NotFound":
 		return fmt.Errorf("%w: %s", backend.ErrNotFound, key)
 	}
-	return err
+	return classifyTransient(err)
 }
 
 // conflict maps a failed precondition (HTTP 412, or the 409 some stores answer
@@ -147,7 +180,7 @@ func conflict(err error, key string) error {
 	if r.StatusCode == http.StatusPreconditionFailed || r.StatusCode == http.StatusConflict || r.Code == "PreconditionFailed" {
 		return fmt.Errorf("%w: %s", backend.ErrConflict, key)
 	}
-	return err
+	return classifyTransient(err)
 }
 
 func (s *s3Backend) Get(ctx context.Context, key string, max int64) ([]byte, backend.Version, error) {
@@ -199,7 +232,7 @@ func (s *s3Backend) GetRange(ctx context.Context, key string, off, n int64) ([]b
 func (s *s3Backend) Put(ctx context.Context, key string, data []byte) error {
 	_, err := s.client.PutObject(ctx, s.bucket, s.k(key),
 		bytes.NewReader(data), int64(len(data)), hs3.PutObjectOptions{PartSize: partSize})
-	return err
+	return classifyTransient(err)
 }
 
 // tooLarge refuses a conditional write the single-request path cannot carry. The
@@ -242,7 +275,7 @@ func (s *s3Backend) PutIfVersion(ctx context.Context, key string, data []byte, v
 
 func (s *s3Backend) Delete(ctx context.Context, key string) error {
 	// Idempotent by contract — an absent key is not an error.
-	return s.client.RemoveObject(ctx, s.bucket, s.k(key), hs3.RemoveObjectOptions{})
+	return classifyTransient(s.client.RemoveObject(ctx, s.bucket, s.k(key), hs3.RemoveObjectOptions{}))
 }
 
 func (s *s3Backend) List(ctx context.Context, prefix string) (<-chan backend.Object, <-chan error) {

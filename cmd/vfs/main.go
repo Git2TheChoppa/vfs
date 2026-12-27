@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 	"lux.network/age"
@@ -390,6 +391,42 @@ A backup is a copy to another place; a restore is a copy of the backup to a new 
 	}
 	copyCmd.Flags().StringVar(&to, "to", "", "the URL to make the copy at: file:///dir or s3://bucket/prefix?endpoint=host:port")
 
+	var (
+		gcGrace  time.Duration
+		gcDryRun bool
+	)
+	gcCmd := &cobra.Command{
+		Use:   "gc",
+		Short: "Reclaim unreferenced shards and packs older than --grace (mark and sweep)",
+		Args:  cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			cfg, err := config(0)
+			if err != nil {
+				return err
+			}
+			defer cfg.Backend.Close()
+			r, err := vfs.Collect(ctx, cfg, vfs.CollectOptions{
+				Grace:  gcGrace,
+				DryRun: gcDryRun,
+			})
+			if err != nil {
+				return err
+			}
+			action := "deleted"
+			if gcDryRun {
+				action = "would delete"
+			}
+			fmt.Fprintf(stdout, "commit:          %d\nstore clock:     %s\ncutoff:          %s\nscanned:         %d\nmarked:          %d shards, %d packs\n%s:         %d shards, %d packs (%d bytes)\nkept (grace):    %d\nskipped unknown: %d\n",
+				r.HeadSeq, r.StoreNow.UTC().Format(time.RFC3339), r.Cutoff.UTC().Format(time.RFC3339),
+				r.Scanned, r.MarkedShards, r.MarkedPacks,
+				action, r.DeletedShards, r.DeletedPacks, r.ReclaimedBytes,
+				r.KeptGrace, r.SkippedUnknown)
+			return nil
+		},
+	}
+	gcCmd.Flags().DurationVar(&gcGrace, "grace", time.Hour, "minimum age (by the store's clock) before an unreferenced object may be deleted")
+	gcCmd.Flags().BoolVar(&gcDryRun, "dry-run", false, "report reclaimable shards and packs without deleting them")
+
 	mountCmd := &cobra.Command{
 		Use:   "mount <mountpoint>",
 		Short: "Mount the Volume as a FUSE filesystem (needs a build with -tags fuse)",
@@ -431,7 +468,7 @@ exits.`,
 	for _, c := range []*cobra.Command{put, mountCmd, reseal, serveCmd} {
 		c.Flags().Uint64Var(&round, "round", 0, "the Round to claim the Volume at; must exceed the last one used")
 	}
-	root.AddCommand(keygen, initCmd, put, get, ls, stats, reseal, copyCmd, mountCmd, serveCmd)
+	root.AddCommand(keygen, initCmd, put, get, ls, stats, reseal, copyCmd, gcCmd, mountCmd, serveCmd)
 	return root.ExecuteContext(ctx)
 }
 

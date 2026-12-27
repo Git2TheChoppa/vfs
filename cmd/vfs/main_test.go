@@ -215,3 +215,23 @@ func TestCLICopy(t *testing.T) {
 		t.Fatalf("the restored Volume cannot be written: %v", err)
 	}
 }
+
+func TestCLIGC(t *testing.T) {
+	dir := t.TempDir()
+	be := "file://" + filepath.Join(dir, "vol")
+	key, _ := vfsRun(t, "", "keygen")
+	if _, err := vfsRun(t, key, "init", "--backend="+be); err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(dir, "in")
+	if err := os.WriteFile(in, []byte("hello gc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vfsRun(t, key, "put", "--backend="+be, "--round=1", in, "/a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := vfsRun(t, key, "gc", "--backend="+be, "--dry-run", "--grace=1h")
+	if err != nil || !strings.Contains(out, "would delete:") {
+		t.Fatalf("gc dry-run = %q, %v", out, err)
+	}
+}
