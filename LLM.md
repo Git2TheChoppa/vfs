@@ -278,11 +278,12 @@ vfs/
 ├── chunk.go pack.go         # FastCDC; packs, putChunk/getChunk
 ├── record.go tree.go shard.go overlay.go codec.go lru.go   # metadata tree
 ├── cipher.go                # Cipher, Provider, Hybrid, the configuration check
-├── cmd/vfs/                 # CLI: keygen init put get ls stats reseal copy mount
+├── cmd/vfs/                 # CLI: keygen init put get ls stats reseal copy mount serve
 ├── cmd/vfs-cost/            # cost model (pkg/cost)
 ├── pkg/backend/             # Backend interface; file/ and s3/ implementations
 ├── pkg/fence/               # the Round fence
 ├── pkg/mount/               # FUSE front (build tag fuse): bazil on Linux, jacobsa on macOS
+│                            #   serve.go: the FUSE protocol itself on a Unix socket, no tag (a VM's virtio-fs device)
 ├── replica/                 # SQLite snapshot replication (HIP-0107)
 ├── internal/storetest/      # Mem store, S3 protocol server, real-server harness, conformance suite
 ├── tools/mutate/            # the mutation check: breaks the source, expects a test to fail
@@ -344,8 +345,8 @@ answer, and without root the threads stay in D state until reboot.
 
 ## Not yet built (plain statement of fact)
 
-* Extended attributes, device nodes, `O_TMPFILE`, the flags of `renameat2` on a mount
-  (the FUSE library has no request for them: SPECIFICATION 11.2), and the sticky bit in
+* Extended attributes, device nodes, `O_TMPFILE`, the flags of `renameat2` on a kernel mount
+  (the FUSE library has no request for them: SPECIFICATION 11.2; `vfs serve` takes them), and the sticky bit in
   `stat` (the library leaves it out of its answer).
 * Bulk payloads bypass the ordered log (a second journal for writes over about 64 KiB): fsync
   waits behind bulk writers in the one log. A local disk of the SATA class should not carry the

@@ -1,4 +1,4 @@
-//go:build fuse && (linux || darwin)
+//go:build linux || darwin
 
 package mount
 
@@ -37,8 +37,13 @@ func statfs(u vfs.Usage) space {
 	return space{blocks: blocks, free: blocks - used, files: inodes, ffree: inodes - min(inodes, u.Files), namelen: 255}
 }
 
-// errno maps a Volume error onto the errno the kernel hands the caller.
+// errno maps a Volume error onto the errno the kernel hands the caller. An errno the
+// mount itself answers is itself; one wrapped inside a Volume error (a store's, a disk's)
+// is not the caller's and is reported as below.
 func errno(err error) error {
+	if e, ok := err.(syscall.Errno); ok {
+		return e
+	}
 	switch {
 	case err == nil:
 		return nil

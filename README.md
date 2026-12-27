@@ -30,6 +30,7 @@ echo hello > /tmp/in.txt
 ./bin/vfs ls    --backend $B /docs                     < /tmp/vol.key
 
 make build-fuse && ./bin/vfs mount --backend $B --round 2 /mnt/vol < /tmp/vol.key
+./bin/vfs serve --backend $B --round 3 /run/vol.sock < /tmp/vol.key    # FUSE on a socket, for hanzo-vm --mount vfs+unix:/run/vol.sock:/mnt/v:rw
 ```
 
 The key is read from standard input, one identity per line (the first seals new

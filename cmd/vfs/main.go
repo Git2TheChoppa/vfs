@@ -403,10 +403,34 @@ A backup is a copy to another place; a restore is a copy of the backup to a new 
 		},
 	}
 
-	for _, c := range []*cobra.Command{put, mountCmd, reseal} {
+	serveCmd := &cobra.Command{
+		Use:   "serve <socket>",
+		Short: "Serve the Volume over FUSE on a Unix socket, to a VM's virtio-fs device",
+		Long: `Serve listens on a Unix socket, readable and writable by this user only, and answers
+the FUSE requests a client hands it: a VM whose mount is vfs+unix:<socket> (hanzoai/vm). No
+kernel FUSE is needed. With --round the Volume is claimed at that Round and written; without
+it, it is opened read-only. The Volume is published when the guest syncs (sync, syncfs) and
+within its bound; on SIGTERM or SIGINT the server closes its clients and publishes before it
+exits.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			load := open
+			if round != 0 {
+				load = attach
+			}
+			v, err := load()
+			if err != nil {
+				return err
+			}
+			defer v.Close()
+			return mount.Serve(ctx, v, args[0])
+		},
+	}
+
+	for _, c := range []*cobra.Command{put, mountCmd, reseal, serveCmd} {
 		c.Flags().Uint64Var(&round, "round", 0, "the Round to claim the Volume at; must exceed the last one used")
 	}
-	root.AddCommand(keygen, initCmd, put, get, ls, stats, reseal, copyCmd, mountCmd)
+	root.AddCommand(keygen, initCmd, put, get, ls, stats, reseal, copyCmd, mountCmd, serveCmd)
 	return root.ExecuteContext(ctx)
 }
 

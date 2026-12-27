@@ -213,14 +213,6 @@ func attr(a *fuse.Attr, in vfs.Inode) {
 	a.BlockSize = blockSize
 }
 
-// owner is the user and group an inode appears to have.
-func owner(in vfs.Inode) (uid, gid uint32) {
-	if in.Owned {
-		return in.UID, in.GID
-	}
-	return uint32(os.Getuid()), uint32(os.Getgid())
-}
-
 // creator is who made the request, as the owner of what it creates.
 func creator(h fuse.Header) vfs.Option { return vfs.Owner(h.Uid, h.Gid) }
 
@@ -294,51 +286,12 @@ func (n *node) Mkdir(ctx context.Context, req *fuse.MkdirRequest) (bzfs.Node, er
 
 func (n *node) Create(ctx context.Context, req *fuse.CreateRequest, resp *fuse.CreateResponse) (bzfs.Node, bzfs.Handle, error) {
 	ctx = context.WithoutCancel(ctx) // no request is answered EINTR: see errno.go
-	// A name that another caller removes while this one is looked up or opened is
-	// created again; a name that is removed every time is not an error of this call.
-	for range 8 {
-		in, f, err := n.create(ctx, req)
-		if errors.Is(err, errRemoved) {
-			continue
-		}
-		if err != nil {
-			return nil, nil, errno(err)
-		}
-		attr(&resp.Attr, in)
-		return n.s.node(in.ID), n.s.handle(f), nil
-	}
-	return nil, nil, syscall.EAGAIN
-}
-
-// errRemoved says that the name was removed between two steps of a creation.
-var errRemoved = errors.New("mount: the name was removed while it was being created")
-
-// create makes the file, or opens the one that exists: open(O_CREAT) of a file that
-// exists opens it, and only O_EXCL makes that an error. A kernel that does not look the
-// name up first, or one whose lookup was interrupted and not repeated, asks for the
-// creation anyway.
-func (n *node) create(ctx context.Context, req *fuse.CreateRequest) (vfs.Inode, *vfs.File, error) {
-	in, err := n.s.vol.Create(ctx, n.ino, req.Name, req.Mode, creator(req.Header))
-	if errors.Is(err, fs.ErrExist) && req.Flags&fuse.OpenFlags(os.O_EXCL) == 0 {
-		if in, err = n.s.vol.Lookup(ctx, n.ino, req.Name); errors.Is(err, fs.ErrNotExist) {
-			return in, nil, errRemoved
-		}
-		switch {
-		case err != nil:
-		case in.IsDir():
-			err = vfs.ErrIsDir
-		case req.Flags&fuse.OpenFlags(os.O_TRUNC) != 0:
-			err = n.s.vol.Truncate(ctx, in.ID, 0)
-		}
-	}
+	in, f, err := create(ctx, n.s.vol, n.ino, req.Name, req.Mode, uint32(req.Flags), creator(req.Header))
 	if err != nil {
-		return in, nil, err
+		return nil, nil, errno(err)
 	}
-	f, err := n.s.vol.Open(ctx, in.ID)
-	if errors.Is(err, fs.ErrNotExist) {
-		return in, nil, errRemoved
-	}
-	return in, f, err
+	attr(&resp.Attr, in)
+	return n.s.node(in.ID), n.s.handle(f), nil
 }
 
 func (n *node) Remove(ctx context.Context, req *fuse.RemoveRequest) error {
@@ -510,38 +463,10 @@ func (h *handle) Write(ctx context.Context, req *fuse.WriteRequest, resp *fuse.W
 	return nil
 }
 
-// The flags of fallocate(2) that the kernel hands a FUSE file system.
-const fallocZeroRange = 0x10
-
-// FAllocate reserves, deallocates or zeroes a range. A Volume reserves nothing: a range is
-// bytes that cost nothing until they are written, so an allocation extends the file as
-// fallocate does and keeps no room back. Punching a hole, and zeroing a range, deallocate it.
+// FAllocate reserves, deallocates or zeroes a range (posix.go).
 func (h *handle) FAllocate(ctx context.Context, req *fuse.FAllocateRequest) error {
 	ctx = context.WithoutCancel(ctx) // no request is answered EINTR: see errno.go
-	keep := req.Mode&fuse.FAllocateKeepSize != 0
-	punch := req.Mode&fuse.FAllocatePunchHole != 0
-	zero := req.Mode&fallocZeroRange != 0
-	if req.Mode&^(fuse.FAllocateKeepSize|fuse.FAllocatePunchHole|fallocZeroRange) != 0 || punch && zero || punch && !keep {
-		return syscall.EOPNOTSUPP
-	}
-	if req.Offset+req.Length < req.Offset || req.Offset+req.Length > vfs.MaxSize {
-		return syscall.EFBIG
-	}
-	if punch || zero {
-		if err := h.file.Punch(ctx, req.Offset, req.Length); err != nil {
-			return errno(err)
-		}
-	}
-	if end := req.Offset + req.Length; !keep && !punch {
-		in, err := h.file.Stat(ctx)
-		if err != nil {
-			return errno(err)
-		}
-		if end > in.Size {
-			return errno(h.file.Truncate(ctx, end))
-		}
-	}
-	return nil
+	return errno(fallocate(ctx, h.file, req.Offset, req.Length, uint32(req.Mode)))
 }
 
 // Flush is the kernel's close(2) of one descriptor. It makes no request and changes
